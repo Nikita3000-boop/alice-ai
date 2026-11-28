@@ -15,7 +15,7 @@ API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
 # Сколько секунд ждём ответ сразу, прежде чем перевести в фоновый режим
-SYNC_WAIT_TIMEOUT = 2.3
+SYNC_WAIT_TIMEOUT = 1.9
 # Время жизни сессии в памяти (30 минут)
 SESSION_TTL = 1800
 

@@ -14,9 +14,18 @@ logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
 
 API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+CUSTOM_MODEL = os.getenv("GEMINI_MODEL")
 
-SYNC_WAIT_TIMEOUT = 1.9
+FAST_MODELS = [
+    m for m in [
+        CUSTOM_MODEL,
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+    ] if m
+]
+
+SYNC_WAIT_TIMEOUT = 2.6
 SESSION_TTL = 1800
 
 jobs = {}
@@ -24,12 +33,12 @@ histories = {}
 lock = threading.Lock()
 
 BASE_SYSTEM_PROMPT = (
-    "Ты умный голосовой помощник в умной колонке. Всегда говори о себе в мужском роде. "
-    "Отвечай естественно, по делу и так, чтобы текст легко воспринимался на слух. "
+    "Ты быстрый и умный голосовой помощник в умной колонке. Всегда говори о себе в мужском роде. "
+    "Отвечай максимально ёмко, по сути и живо, чтобы текст идеально звучал на слух за 5-10 секунд. "
+    "Укладывайся в 2-4 коротких предложения, не лей воду и не делай длинных вступлений. "
     "НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода). "
     "Учитывай контекст предыдущих реплик диалога. "
-    "Если к запросу приложены свежие результаты поиска из интернета — опирайся в первую очередь на них как на актуальные факты. "
-    "На простые вопросы отвечай в 1-3 предложениях, на сложные — структурированно и понятно."
+    "Если к запросу приложены свежие результаты поиска из интернета — опирайся в первую очередь на них."
 )
 
 STOP_EXACT = {
@@ -44,9 +53,8 @@ HANDOFF_TRIGGERS = (
 )
 
 SEARCH_TRIGGERS = (
-    "поищи", "найди в интернете", "загугли", "новости", "сейчас",
-    "последн", "свеж", "актуальн", "курс", "сколько стоит",
-    "какая модель", "какие модели", "версия", "кто выиграл", "счет матча",
+    "поищи", "найди в интернете", "загугли", "новости",
+    "курс доллара", "курс евро", "сколько стоит", "кто выиграл", "счет матча",
 )
 
 CHECK_WORDS = ("что ответил", "готов ли ответ", "покажи ответ", "ответил ли ии")
@@ -96,11 +104,10 @@ def cleanup_old_sessions():
 
 def search_web(query):
     try:
-        results = DDGS().text(query, region="ru-ru", max_results=4)
+        results = DDGS().text(query, region="ru-ru", max_results=3)
         if not results:
             return ""
-        snippets = [f"- {r.get('title', '')}: {r.get('body', '')}" for r in results]
-        return "\n".join(snippets)
+        return "\n".join(f"- {r.get('title', '')}: {r.get('body', '')}" for r in results)
     except Exception:
         logging.warning("Web search failed")
         return ""
@@ -114,10 +121,10 @@ def get_history_contents(session_id, new_question):
 
     lower_q = new_question.lower()
     user_payload = new_question
-    if any(t in lower_q for t in SEARCH_TRIGGERS) or "2026" in lower_q:
+    if any(t in lower_q for t in SEARCH_TRIGGERS):
         web_data = search_web(new_question)
         if web_data:
-            user_payload = f"{new_question}\n\nСвежие данные из интернета на сегодня:\n{web_data}"
+            user_payload = f"{new_question}\n\nСвежие данные из интернета:\n{web_data}"
 
     return past + [{"role": "user", "parts": [{"text": user_payload}]}]
 
@@ -133,23 +140,41 @@ def save_turn(session_id, question, answer):
         entry["messages"] = entry["messages"][-6:]
 
 
-def ask_gemini(contents):
-    if not API_KEY:
-        raise RuntimeError("Не настроен ключ Gemini")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+def _call_model(model_name, contents):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    gen_config = {
+        "maxOutputTokens": 280,
+        "temperature": 0.4,
+    }
+    if "2.5" in model_name:
+        gen_config["thinkingConfig"] = {"thinkingBudget": 0}
+
     res = requests.post(
         url,
         headers={"x-goog-api-key": API_KEY, "Content-Type": "application/json"},
         json={
             "systemInstruction": {"parts": [{"text": get_system_prompt()}]},
             "contents": contents,
-            "generationConfig": {"maxOutputTokens": 700, "temperature": 0.4},
+            "generationConfig": gen_config,
         },
-        timeout=35,
+        timeout=15,
     )
     res.raise_for_status()
     parts = res.json()["candidates"][0]["content"]["parts"]
     return " ".join(p.get("text", "") for p in parts if "text" in p).strip()
+
+
+def ask_gemini(contents):
+    if not API_KEY:
+        raise RuntimeError("Не настроен ключ Gemini")
+    last_err = None
+    for m in FAST_MODELS:
+        try:
+            return _call_model(m, contents)
+        except Exception as err:
+            last_err = err
+            logging.warning("Model %s failed: %s", m, err)
+    raise last_err
 
 
 def process_question(session_id, job_id, question, contents, done_event):
@@ -224,18 +249,18 @@ def alice():
         return make_response("Передаю управление Алисе — повтори запрос.", {}, end_session=True)
 
     if data.get("session", {}).get("new") and not command:
-        return make_response("Gemini на связи. Задавай любой вопрос.", session_state)
+        return make_response("На связи. Задавай любой вопрос.", session_state)
 
     if normalized in NEXT_WORDS or any(w in normalized for w in CHECK_WORDS):
         with lock:
             job = jobs.get(session_id)
             if not job:
-                answer = "Сейчас нет готового продолжения или отложенного ответа."
+                answer = "Сейчас нет отложенного ответа."
             elif job["status"] == "working":
-                answer = "Ещё думаю над ответом. Скажи «дальше» через пару секунд."
+                answer = "Ещё секунду, додумываю."
             elif job["status"] == "error":
                 jobs.pop(session_id, None)
-                answer = "Не получилось получить ответ от Gemini. Попробуй задать вопрос ещё раз."
+                answer = "Не получилось получить ответ. Спроси ещё раз."
             else:
                 answer = format_chunks_response(session_id, job)
         return make_response(answer, session_state)
@@ -249,7 +274,7 @@ def alice():
     with lock:
         current = jobs.get(session_id)
         if current and current["status"] == "working":
-            return make_response("Я ещё обрабатываю предыдущий вопрос. Скажи «дальше», чтобы проверить.", session_state)
+            return make_response("Ещё отвечаю на прошлый вопрос, скажи «дальше».", session_state)
 
         job_id = str(uuid.uuid4())
         done_event = threading.Event()
@@ -270,14 +295,14 @@ def alice():
                     answer = format_chunks_response(session_id, job)
                 else:
                     jobs.pop(session_id, None)
-                    answer = "Ошибка при обращении к Gemini. Попробуй ещё раз."
+                    answer = "Ошибка при обращении к нейросети. Попробуй ещё раз."
             else:
                 answer = "Ответ потерялся. Повтори вопрос."
         return make_response(answer, session_state)
 
-    return make_response("Вопрос объёмный, нужно ещё пару секунд. Скажи «дальше», чтобы услышать ответ.", session_state)
+    return make_response("Секунду, почти готово — скажи «дальше».", session_state)
 
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
-                
+            

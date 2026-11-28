@@ -6,6 +6,7 @@ import uuid
 import time
 from datetime import datetime
 import requests
+from ddgs import DDGS
 
 from flask import Flask, request, jsonify
 
@@ -27,7 +28,7 @@ BASE_SYSTEM_PROMPT = (
     "Отвечай естественно, по делу и так, чтобы текст легко воспринимался на слух. "
     "НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода). "
     "Учитывай контекст предыдущих реплик диалога. "
-    "Для актуальных событий, свежих версий технологий, новостей и курсов валют обязательно используй поиск Google. "
+    "Если к запросу приложены свежие результаты поиска из интернета — опирайся в первую очередь на них как на актуальные факты. "
     "На простые вопросы отвечай в 1-3 предложениях, на сложные — структурированно и понятно."
 )
 
@@ -40,6 +41,12 @@ HANDOFF_TRIGGERS = (
     "включи музыку", "поставь музыку", "запусти музыку",
     "включи песню", "включи трек", "поставь будильник",
     "поставь таймер", "какая погода",
+)
+
+SEARCH_TRIGGERS = (
+    "поищи", "найди в интернете", "загугли", "новости", "сейчас",
+    "последн", "свеж", "актуальн", "курс", "сколько стоит",
+    "какая модель", "какие модели", "версия", "кто выиграл", "счет матча",
 )
 
 CHECK_WORDS = ("что ответил", "готов ли ответ", "покажи ответ", "ответил ли ии")
@@ -87,12 +94,32 @@ def cleanup_old_sessions():
         jobs.pop(sid, None)
 
 
+def search_web(query):
+    try:
+        results = DDGS().text(query, region="ru-ru", max_results=4)
+        if not results:
+            return ""
+        snippets = [f"- {r.get('title', '')}: {r.get('body', '')}" for r in results]
+        return "\n".join(snippets)
+    except Exception:
+        logging.warning("Web search failed")
+        return ""
+
+
 def get_history_contents(session_id, new_question):
     with lock:
         cleanup_old_sessions()
         entry = histories.get(session_id)
         past = list(entry["messages"]) if entry else []
-    return past + [{"role": "user", "parts": [{"text": new_question}]}]
+
+    lower_q = new_question.lower()
+    user_payload = new_question
+    if any(t in lower_q for t in SEARCH_TRIGGERS) or "2026" in lower_q:
+        web_data = search_web(new_question)
+        if web_data:
+            user_payload = f"{new_question}\n\nСвежие данные из интернета на сегодня:\n{web_data}"
+
+    return past + [{"role": "user", "parts": [{"text": user_payload}]}]
 
 
 def save_turn(session_id, question, answer):
@@ -106,35 +133,23 @@ def save_turn(session_id, question, answer):
         entry["messages"] = entry["messages"][-6:]
 
 
-def _send_gemini(contents, use_search=True):
+def ask_gemini(contents):
+    if not API_KEY:
+        raise RuntimeError("Не настроен ключ Gemini")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
-    payload = {
-        "systemInstruction": {"parts": [{"text": get_system_prompt()}]},
-        "contents": contents,
-        "generationConfig": {"maxOutputTokens": 700, "temperature": 0.4},
-    }
-    if use_search:
-        payload["tools"] = [{"google_search": {}}]
-
     res = requests.post(
         url,
         headers={"x-goog-api-key": API_KEY, "Content-Type": "application/json"},
-        json=payload,
+        json={
+            "systemInstruction": {"parts": [{"text": get_system_prompt()}]},
+            "contents": contents,
+            "generationConfig": {"maxOutputTokens": 700, "temperature": 0.4},
+        },
         timeout=35,
     )
     res.raise_for_status()
     parts = res.json()["candidates"][0]["content"]["parts"]
     return " ".join(p.get("text", "") for p in parts if "text" in p).strip()
-
-
-def ask_gemini(contents):
-    if not API_KEY:
-        raise RuntimeError("Не настроен ключ Gemini")
-    try:
-        return _send_gemini(contents, use_search=True)
-    except Exception:
-        logging.warning("Search grounding failed, retrying without search")
-        return _send_gemini(contents, use_search=False)
 
 
 def process_question(session_id, job_id, question, contents, done_event):
@@ -240,10 +255,10 @@ def alice():
         done_event = threading.Event()
         jobs[session_id] = {"id": job_id, "status": "working", "chunks": [], "created": time.time()}
 
-    contents = get_history_contents(session_id, command)
     threading.Thread(
-        target=process_question,
-        args=(session_id, job_id, command, contents, done_event),
+        target=lambda: process_question(
+            session_id, job_id, command, get_history_contents(session_id, command), done_event
+        ),
         daemon=True,
     ).start()
 
@@ -265,4 +280,4 @@ def alice():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
-    
+                

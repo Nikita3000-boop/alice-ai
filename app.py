@@ -12,7 +12,7 @@ logging.basicConfig(level=logging.INFO)
 app = Flask(__name__)
 
 API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
 SYNC_WAIT_TIMEOUT = 1.9
 SESSION_TTL = 1800
@@ -22,27 +22,15 @@ histories = {}
 lock = threading.Lock()
 
 SYSTEM_PROMPT = """
-Ты умный голосовой помощник в умной колонке.
+Ты умный голосовой помощник в умной колонке. Всегда говори о себе в мужском роде.
 Отвечай естественно, по делу и так, чтобы текст легко воспринимался на слух.
 НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода).
 Учитывай контекст предыдущих реплик диалога.
 Не задавай встречных вопросов в конце ответа, если в этом нет явной необходимости.
 На простые вопросы отвечай в 1-3 предложениях, на сложные — структурированно и понятно.
-Не выдумывай факты. Если не знаешь — скажи честно.
 """
 
 STOP_EXACT = {
-    HANDOFF_TRIGGERS = (
-    "включи музыку",
-    "поставь музыку",
-    "запусти музыку",
-    "включи песню",
-    "включи трек",
-    "поставь будильник",
-    "поставь таймер",
-    "какая погода",
-)
-
     "стоп",
     "хватит",
     "выход",
@@ -53,6 +41,17 @@ STOP_EXACT = {
     "завершить разговор",
     "выйти из режима",
 }
+
+HANDOFF_TRIGGERS = (
+    "включи музыку",
+    "поставь музыку",
+    "запусти музыку",
+    "включи песню",
+    "включи трек",
+    "поставь будильник",
+    "поставь таймер",
+    "какая погода",
+)
 
 CHECK_WORDS = (
     "что ответил",
@@ -169,7 +168,9 @@ def ask_gemini(contents):
 
     result.raise_for_status()
     body = result.json()
-    return body["candidates"][0]["content"]["parts"][0]["text"]
+    parts = body["candidates"][0]["content"]["parts"]
+    text_parts = [p.get("text", "") for p in parts if "text" in p]
+    return " ".join(text_parts).strip()
 
 
 def process_question(session_id, job_id, question, contents, done_event):
@@ -217,132 +218,5 @@ def make_response(text, session_state, end_session=False):
             "text": str(text)[:1024],
             "end_session": end_session,
         },
-        "session_state": session_state,
-        "version": "1.0",
-    })
-
-
-@app.route("/health", methods=["GET"])
-def health():
-    return jsonify({"status": "ok"})
-
-
-@app.route("/", methods=["GET", "POST"])
-def alice():
-    if request.method == "GET":
-        return "Alice AI server is running!"
-
-    data = request.get_json(silent=True) or {}
-    command = data.get("request", {}).get("command", "")
-    command = command.strip() if isinstance(command, str) else ""
-    normalized = re.sub(r"[^\w\s]", "", command.lower()).strip()
-
-    session_id = get_session_id(data)
-    state = data.get("state", {})
-    session_state = state.get("session", {})
-
-    if normalized in STOP_EXACT:     if any(trigger in normalized for trigger in HANDOFF_TRIGGERS):
-        with lock:
-            jobs.pop(session_id, None)
-            histories.pop(session_id, None)
-        return make_response(
-            "Передаю управление Алисе — повтори запрос.",
-            {},
-            end_session=True,
-        )
+        "session_state
         
-        with lock:
-            jobs.pop(session_id, None)
-            histories.pop(session_id, None)
-        return make_response(
-            "Хорошо, выключаю режим ИИ. До связи!",
-            {},
-            end_session=True,
-        )
-
-    if data.get("session", {}).get("new") and not command:
-        return make_response(
-            "Gemini на связи. Задавай любой вопрос.",
-            session_state,
-        )
-
-    if normalized in NEXT_WORDS or any(word in normalized for word in CHECK_WORDS):
-        with lock:
-            job = jobs.get(session_id)
-            if not job:
-                answer = "Сейчас нет готового продолжения или отложенного ответа."
-            elif job["status"] == "working":
-                answer = "Ещё думаю над ответом. Скажи «дальше» через пару секунд."
-            elif job["status"] == "error":
-                jobs.pop(session_id, None)
-                answer = "Не получилось получить ответ от Gemini. Попробуй задать вопрос ещё раз."
-            else:
-                answer = format_chunks_response(session_id, job)
-
-        return make_response(answer, session_state)
-
-    if not command:
-        return make_response(
-            "Я слушаю. Какой у тебя вопрос?",
-            session_state,
-        )
-
-    if not API_KEY:
-        return make_response(
-            "Не настроен ключ Gemini на сервере.",
-            session_state,
-        )
-
-    with lock:
-        current = jobs.get(session_id)
-        if current and current["status"] == "working":
-            return make_response(
-                "Я ещё обрабатываю предыдущий вопрос. Скажи «дальше», чтобы проверить.",
-                session_state,
-            )
-
-        job_id = str(uuid.uuid4())
-        done_event = threading.Event()
-        jobs[session_id] = {
-            "id": job_id,
-            "status": "working",
-            "chunks": [],
-            "created": time.time(),
-        }
-
-    contents = get_history_contents(session_id, command)
-
-    thread = threading.Thread(
-        target=process_question,
-        args=(session_id, job_id, command, contents, done_event),
-        daemon=True,
-    )
-    thread.start()
-
-    finished_in_time = done_event.wait(timeout=SYNC_WAIT_TIMEOUT)
-
-    if finished_in_time:
-        with lock:
-            job = jobs.get(session_id)
-            if job and job["id"] == job_id:
-                if job["status"] == "done":
-                    answer = format_chunks_response(session_id, job)
-                else:
-                    jobs.pop(session_id, None)
-                    answer = "Ошибка при обращении к Gemini. Попробуй ещё раз."
-            else:
-                answer = "Ответ потерялся. Повтори вопрос."
-        return make_response(answer, session_state)
-
-    return make_response(
-        "Вопрос объёмный, нужно ещё пару секунд. Скажи «дальше», чтобы услышать ответ.",
-        session_state,
-    )
-
-
-if __name__ == "__main__":
-    app.run(
-        host="0.0.0.0",
-        port=int(os.getenv("PORT", 10000)),
-    )
-    

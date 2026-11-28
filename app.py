@@ -32,6 +32,17 @@ SYSTEM_PROMPT = """
 """
 
 STOP_EXACT = {
+    HANDOFF_TRIGGERS = (
+    "включи музыку",
+    "поставь музыку",
+    "запусти музыку",
+    "включи песню",
+    "включи трек",
+    "поставь будильник",
+    "поставь таймер",
+    "какая погода",
+)
+
     "стоп",
     "хватит",
     "выход",
@@ -230,7 +241,16 @@ def alice():
     state = data.get("state", {})
     session_state = state.get("session", {})
 
-    if normalized in STOP_EXACT:
+    if normalized in STOP_EXACT:     if any(trigger in normalized for trigger in HANDOFF_TRIGGERS):
+        with lock:
+            jobs.pop(session_id, None)
+            histories.pop(session_id, None)
+        return make_response(
+            "Передаю управление Алисе — повтори запрос.",
+            {},
+            end_session=True,
+        )
+        
         with lock:
             jobs.pop(session_id, None)
             histories.pop(session_id, None)

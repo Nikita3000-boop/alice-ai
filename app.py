@@ -21,78 +21,52 @@ jobs = {}
 histories = {}
 lock = threading.Lock()
 
-SYSTEM_PROMPT = """
-Ты умный голосовой помощник в умной колонке. Всегда говори о себе в мужском роде.
-Отвечай естественно, по делу и так, чтобы текст легко воспринимался на слух.
-НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода).
-Учитывай контекст предыдущих реплик диалога.
-Не задавай встречных вопросов в конце ответа, если в этом нет явной необходимости.
-На простые вопросы отвечай в 1-3 предложениях, на сложные — структурированно и понятно.
-"""
+SYSTEM_PROMPT = (
+    "Ты умный голосовой помощник в умной колонке. Всегда говори о себе в мужском роде. "
+    "Отвечай естественно, по делу и так, чтобы текст легко воспринимался на слух. "
+    "НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода). "
+    "Учитывай контекст предыдущих реплик диалога. "
+    "На простые вопросы отвечай в 1-3 предложениях, на сложные — структурированно и понятно."
+)
 
 STOP_EXACT = {
-    "стоп",
-    "хватит",
-    "выход",
-    "выйти",
-    "выключи ии",
-    "отключи ии",
-    "закончить",
-    "завершить разговор",
-    "выйти из режима",
+    "стоп", "хватит", "выход", "выйти", "выключи ии",
+    "отключи ии", "закончить", "завершить разговор", "выйти из режима",
 }
 
 HANDOFF_TRIGGERS = (
-    "включи музыку",
-    "поставь музыку",
-    "запусти музыку",
-    "включи песню",
-    "включи трек",
-    "поставь будильник",
-    "поставь таймер",
-    "какая погода",
+    "включи музыку", "поставь музыку", "запусти музыку",
+    "включи песню", "включи трек", "поставь будильник",
+    "поставь таймер", "какая погода",
 )
 
-CHECK_WORDS = (
-    "что ответил",
-    "готов ли ответ",
-    "покажи ответ",
-    "ответил ли ии",
-)
-
+CHECK_WORDS = ("что ответил", "готов ли ответ", "покажи ответ", "ответил ли ии")
 NEXT_WORDS = {"дальше", "продолжай", "продолжи", "ещё", "еще", "далее"}
 
 
 def get_session_id(data):
-    session = data.get("session", {})
-    return session.get("session_id") or "default"
+    return data.get("session", {}).get("session_id") or "default"
 
 
 def clean_for_tts(text):
-    text = re.sub(r"```[\s\S]*?```", " [фрагмент кода опущен] ", text)
+    text = re.sub(r"```[\s\S]*?```", " [код опущен] ", text)
     text = re.sub(r"[*#_`~>|]", "", text)
     text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def split_chunks(text, limit=950):
     if len(text) <= limit:
         return [text]
-
     chunks = []
     remaining = text
     while len(remaining) > limit:
         cut = remaining.rfind(". ", 0, limit)
         if cut == -1:
             cut = remaining.rfind(" ", 0, limit)
-        if cut == -1:
-            cut = limit
-        else:
-            cut += 1
+        cut = limit if cut == -1 else cut + 1
         chunks.append(remaining[:cut].strip())
         remaining = remaining[cut:].strip()
-
     if remaining:
         chunks.append(remaining)
     return chunks
@@ -100,18 +74,9 @@ def split_chunks(text, limit=950):
 
 def cleanup_old_sessions():
     now = time.time()
-    expired_hist = [
-        sid for sid, item in histories.items()
-        if now - item["updated"] > SESSION_TTL
-    ]
-    for sid in expired_hist:
+    for sid in [k for k, v in histories.items() if now - v["updated"] > SESSION_TTL]:
         histories.pop(sid, None)
-
-    expired_jobs = [
-        sid for sid, job in jobs.items()
-        if now - job["created"] > SESSION_TTL
-    ]
-    for sid in expired_jobs:
+    for sid in [k for k, v in jobs.items() if now - v["created"] > SESSION_TTL]:
         jobs.pop(sid, None)
 
 
@@ -120,16 +85,12 @@ def get_history_contents(session_id, new_question):
         cleanup_old_sessions()
         entry = histories.get(session_id)
         past = list(entry["messages"]) if entry else []
-
-    contents = past + [{"role": "user", "parts": [{"text": new_question}]}]
-    return contents
+    return past + [{"role": "user", "parts": [{"text": new_question}]}]
 
 
 def save_turn(session_id, question, answer):
     with lock:
-        entry = histories.setdefault(
-            session_id, {"updated": time.time(), "messages": []}
-        )
+        entry = histories.setdefault(session_id, {"updated": time.time(), "messages": []})
         entry["updated"] = time.time()
         entry["messages"].extend([
             {"role": "user", "parts": [{"text": question}]},
@@ -141,52 +102,32 @@ def save_turn(session_id, question, answer):
 def ask_gemini(contents):
     if not API_KEY:
         raise RuntimeError("Не настроен ключ Gemini")
-
-    url = (
-        "https://generativelanguage.googleapis.com/"
-        f"v1beta/models/{MODEL}:generateContent"
-    )
-
-    result = requests.post(
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
+    res = requests.post(
         url,
-        headers={
-            "x-goog-api-key": API_KEY,
-            "Content-Type": "application/json",
-        },
+        headers={"x-goog-api-key": API_KEY, "Content-Type": "application/json"},
         json={
-            "systemInstruction": {
-                "parts": [{"text": SYSTEM_PROMPT}]
-            },
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": contents,
-            "generationConfig": {
-                "maxOutputTokens": 700,
-                "temperature": 0.4,
-            },
+            "generationConfig": {"maxOutputTokens": 700, "temperature": 0.4},
         },
         timeout=35,
     )
-
-    result.raise_for_status()
-    body = result.json()
-    parts = body["candidates"][0]["content"]["parts"]
-    text_parts = [p.get("text", "") for p in parts if "text" in p]
-    return " ".join(text_parts).strip()
+    res.raise_for_status()
+    parts = res.json()["candidates"][0]["content"]["parts"]
+    return " ".join(p.get("text", "") for p in parts if "text" in p).strip()
 
 
 def process_question(session_id, job_id, question, contents, done_event):
     try:
-        raw_answer = ask_gemini(contents)
-        cleaned = clean_for_tts(raw_answer)
+        cleaned = clean_for_tts(ask_gemini(contents))
         chunks = split_chunks(cleaned)
-
         save_turn(session_id, question, cleaned)
-
         with lock:
             job = jobs.get(session_id)
             if job and job["id"] == job_id:
                 job["status"] = "done"
                 job["chunks"] = chunks
-
     except Exception:
         logging.exception("Gemini processing error")
         with lock:
@@ -202,21 +143,107 @@ def format_chunks_response(session_id, job):
     if not chunks:
         jobs.pop(session_id, None)
         return "Ответ получился пустым. Попробуй спросить иначе."
-
     first = chunks.pop(0)
     if chunks:
         job["chunks"] = chunks
         return f"{first} ... Продолжить? Скажи: дальше."
-    else:
-        jobs.pop(session_id, None)
-        return first
+    jobs.pop(session_id, None)
+    return first
 
 
 def make_response(text, session_state, end_session=False):
     return jsonify({
-        "response": {
-            "text": str(text)[:1024],
-            "end_session": end_session,
-        },
-        "session_state
-        
+        "response": {"text": str(text)[:1024], "end_session": end_session},
+        "session_state": session_state,
+        "version": "1.0",
+    })
+
+
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok"})
+
+
+@app.route("/", methods=["GET", "POST"])
+def alice():
+    if request.method == "GET":
+        return "Alice AI server is running!"
+
+    data = request.get_json(silent=True) or {}
+    command = data.get("request", {}).get("command", "")
+    command = command.strip() if isinstance(command, str) else ""
+    normalized = re.sub(r"[^\w\s]", "", command.lower()).strip()
+
+    session_id = get_session_id(data)
+    session_state = data.get("state", {}).get("session", {})
+
+    if normalized in STOP_EXACT:
+        with lock:
+            jobs.pop(session_id, None)
+            histories.pop(session_id, None)
+        return make_response("Хорошо, выключил режим ИИ. До связи!", {}, end_session=True)
+
+    if any(t in normalized for t in HANDOFF_TRIGGERS):
+        with lock:
+            jobs.pop(session_id, None)
+            histories.pop(session_id, None)
+        return make_response("Передаю управление Алисе — повтори запрос.", {}, end_session=True)
+
+    if data.get("session", {}).get("new") and not command:
+        return make_response("Gemini на связи. Задавай любой вопрос.", session_state)
+
+    if normalized in NEXT_WORDS or any(w in normalized for w in CHECK_WORDS):
+        with lock:
+            job = jobs.get(session_id)
+            if not job:
+                answer = "Сейчас нет готового продолжения или отложенного ответа."
+            elif job["status"] == "working":
+                answer = "Ещё думаю над ответом. Скажи «дальше» через пару секунд."
+            elif job["status"] == "error":
+                jobs.pop(session_id, None)
+                answer = "Не получилось получить ответ от Gemini. Попробуй задать вопрос ещё раз."
+            else:
+                answer = format_chunks_response(session_id, job)
+        return make_response(answer, session_state)
+
+    if not command:
+        return make_response("Слушаю. Какой у тебя вопрос?", session_state)
+
+    if not API_KEY:
+        return make_response("Не настроен ключ Gemini на сервере.", session_state)
+
+    with lock:
+        current = jobs.get(session_id)
+        if current and current["status"] == "working":
+            return make_response("Я ещё обрабатываю предыдущий вопрос. Скажи «дальше», чтобы проверить.", session_state)
+
+        job_id = str(uuid.uuid4())
+        done_event = threading.Event()
+        jobs[session_id] = {"id": job_id, "status": "working", "chunks": [], "created": time.time()}
+
+    contents = get_history_contents(session_id, command)
+    threading.Thread(
+        target=process_question,
+        args=(session_id, job_id, command, contents, done_event),
+        daemon=True,
+    ).start()
+
+    if done_event.wait(timeout=SYNC_WAIT_TIMEOUT):
+        with lock:
+            job = jobs.get(session_id)
+            if job and job["id"] == job_id:
+                if job["status"] == "done":
+                    answer = format_chunks_response(session_id, job)
+                else:
+                    jobs.pop(session_id, None)
+                    answer = "Ошибка при обращении к Gemini. Попробуй ещё раз."
+            else:
+                answer = "Ответ потерялся. Повтори вопрос."
+        return make_response(answer, session_state)
+
+    return make_response("Вопрос объёмный, нужно ещё пару секунд. Скажи «дальше», чтобы услышать ответ.", session_state)
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+                    

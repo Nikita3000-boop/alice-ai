@@ -14,13 +14,11 @@ app = Flask(__name__)
 API_KEY = os.getenv("GEMINI_API_KEY")
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
-# Сколько секунд ждём ответ сразу, прежде чем перевести в фоновый режим
 SYNC_WAIT_TIMEOUT = 1.9
-# Время жизни сессии в памяти (30 минут)
 SESSION_TTL = 1800
 
 jobs = {}
-histories = {}  # {session_id: {"updated": timestamp, "messages": [...]}}
+histories = {}
 lock = threading.Lock()
 
 SYSTEM_PROMPT = """
@@ -61,7 +59,6 @@ def get_session_id(data):
 
 
 def clean_for_tts(text):
-    """Очищает текст от Markdown и лишних символов перед озвучкой Алисой."""
     text = re.sub(r"```[\s\S]*?```", " [фрагмент кода опущен] ", text)
     text = re.sub(r"[*#_`~>|]", "", text)
     text = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", text)
@@ -70,7 +67,6 @@ def clean_for_tts(text):
 
 
 def split_chunks(text, limit=950):
-    """Аккуратно режет длинный текст по границам предложений, чтобы не обрывать на полуслове."""
     if len(text) <= limit:
         return [text]
 
@@ -93,7 +89,6 @@ def split_chunks(text, limit=950):
 
 
 def cleanup_old_sessions():
-    """Удаляет устаревшие диалоги и задачи из памяти."""
     now = time.time()
     expired_hist = [
         sid for sid, item in histories.items()
@@ -111,7 +106,6 @@ def cleanup_old_sessions():
 
 
 def get_history_contents(session_id, new_question):
-    """Формирует массив contents с учётом последних 6 сообщений (3 пары вопрос-ответ)."""
     with lock:
         cleanup_old_sessions()
         entry = histories.get(session_id)
@@ -122,7 +116,6 @@ def get_history_contents(session_id, new_question):
 
 
 def save_turn(session_id, question, answer):
-    """Сохраняет вопрос и ответ в историю сессии."""
     with lock:
         entry = histories.setdefault(
             session_id, {"updated": time.time(), "messages": []}
@@ -132,7 +125,6 @@ def save_turn(session_id, question, answer):
             {"role": "user", "parts": [{"text": question}]},
             {"role": "model", "parts": [{"text": answer}]},
         ])
-        # Храним максимум 6 последних сообщений (3 обмена репликами)
         entry["messages"] = entry["messages"][-6:]
 
 
@@ -194,7 +186,6 @@ def process_question(session_id, job_id, question, contents, done_event):
 
 
 def format_chunks_response(session_id, job):
-    """Выдаёт первую часть ответа и оставляет хвост в буфере, если ответ длинный."""
     chunks = job.get("chunks", [])
     if not chunks:
         jobs.pop(session_id, None)
@@ -239,7 +230,6 @@ def alice():
     state = data.get("state", {})
     session_state = state.get("session", {})
 
-    # 1. Выход из навыка по точному совпадению стоп-команды
     if normalized in STOP_EXACT:
         with lock:
             jobs.pop(session_id, None)
@@ -250,14 +240,12 @@ def alice():
             end_session=True,
         )
 
-    # 2. Первый запуск навыка без вопроса
     if data.get("session", {}).get("new") and not command:
         return make_response(
             "Gemini на связи. Задавай любой вопрос.",
             session_state,
         )
 
-    # 3. Проверка готовности фонового ответа ИЛИ чтение следующей части ("дальше")
     if normalized in NEXT_WORDS or any(word in normalized for word in CHECK_WORDS):
         with lock:
             job = jobs.get(session_id)
@@ -285,7 +273,6 @@ def alice():
             session_state,
         )
 
-    # 4. Проверяем, не висит ли уже активный запрос
     with lock:
         current = jobs.get(session_id)
         if current and current["status"] == "working":
@@ -312,7 +299,6 @@ def alice():
     )
     thread.start()
 
-    # 5. Гибридное ожидание: даём модели 2.3 секунды ответить сразу
     finished_in_time = done_event.wait(timeout=SYNC_WAIT_TIMEOUT)
 
     if finished_in_time:
@@ -328,10 +314,18 @@ def alice():
                 answer = "Ответ потерялся. Повтори вопрос."
         return make_response(answer, session_state)
 
-    # Если за 2.3 секунды не успела — переводим в фоновый режим без падения по таймауту
     return make_response(
         "Вопрос объёмный, нужно ещё пару секунд. Скажи «дальше», чтобы услышать ответ.",
         session_state,
+    )
+
+
+if __name__ == "__main__":
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 10000)),
+    )
+    session_state,
     )
 
 

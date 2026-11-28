@@ -21,14 +21,33 @@ jobs = {}
 histories = {}
 lock = threading.Lock()
 
+RADIO_STREAMS = {
+    "default": {
+        "title": "Лоуфай-радио для фона",
+        "url": "https://streams.ilovemusic.de/iloveradio17.mp3",
+    },
+    "рок": {
+        "title": "Рок-радио",
+        "url": "https://streams.ilovemusic.de/iloveradio21.mp3",
+    },
+    "ретро": {
+        "title": "Ретро-хиты",
+        "url": "https://streams.ilovemusic.de/iloveradio26.mp3",
+    },
+    "поп": {
+        "title": "Поп-музыка",
+        "url": "https://streams.ilovemusic.de/iloveradio1.mp3",
+    },
+}
+
 SYSTEM_PROMPT = """
 Ты умный голосовой помощник в умной колонке.
 Отвечай естественно, по делу и так, чтобы текст легко воспринимался на слух.
 НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода).
 Учитывай контекст предыдущих реплик диалога.
+Если спрашивают про погоду, новости, курсы валют или актуальные события — используй поиск Google и называй точные данные.
 Не задавай встречных вопросов в конце ответа, если в этом нет явной необходимости.
 На простые вопросы отвечай в 1-3 предложениях, на сложные — структурированно и понятно.
-Не выдумывай факты. Если не знаешь — скажи честно.
 """
 
 STOP_EXACT = {
@@ -42,6 +61,25 @@ STOP_EXACT = {
     "завершить разговор",
     "выйти из режима",
 }
+
+MUSIC_PAUSE_WORDS = {
+    "пауза",
+    "поставь на паузу",
+    "останови музыку",
+    "выключи музыку",
+    "тишина",
+}
+
+MUSIC_PLAY_TRIGGERS = (
+    "включи музыку",
+    "включи радио",
+    "поставь музыку",
+    "запусти музыку",
+    "включи лоуфай",
+    "включи рок",
+    "включи ретро",
+    "включи поп",
+)
 
 CHECK_WORDS = (
     "что ответил",
@@ -148,6 +186,7 @@ def ask_gemini(contents):
                 "parts": [{"text": SYSTEM_PROMPT}]
             },
             "contents": contents,
+            "tools": [{"google_search": {}}],
             "generationConfig": {
                 "maxOutputTokens": 700,
                 "temperature": 0.4,
@@ -158,7 +197,9 @@ def ask_gemini(contents):
 
     result.raise_for_status()
     body = result.json()
-    return body["candidates"][0]["content"]["parts"][0]["text"]
+    parts = body["candidates"][0]["content"]["parts"]
+    text_parts = [p.get("text", "") for p in parts if "text" in p]
+    return " ".join(text_parts).strip()
 
 
 def process_question(session_id, job_id, question, contents, done_event):
@@ -200,12 +241,23 @@ def format_chunks_response(session_id, job):
         return first
 
 
-def make_response(text, session_state, end_session=False):
+def pick_radio_stream(normalized_text):
+    for genre, stream in RADIO_STREAMS.items():
+        if genre != "default" and genre in normalized_text:
+            return stream
+    return RADIO_STREAMS["default"]
+
+
+def make_response(text, session_state, end_session=False, directives=None):
+    resp = {
+        "text": str(text)[:1024],
+        "end_session": end_session,
+    }
+    if directives:
+        resp["directives"] = directives
+
     return jsonify({
-        "response": {
-            "text": str(text)[:1024],
-            "end_session": end_session,
-        },
+        "response": resp,
         "session_state": session_state,
         "version": "1.0",
     })
@@ -222,6 +274,14 @@ def alice():
         return "Alice AI server is running!"
 
     data = request.get_json(silent=True) or {}
+    req_type = data.get("request", {}).get("type", "SimpleUtterance")
+
+    if req_type in ("AudioPlayer.PlaybackStarted", "AudioPlayer.PlaybackFinished", "AudioPlayer.PlaybackNearlyFinished", "AudioPlayer.PlaybackStopped"):
+        return make_response("", {})
+
+    if req_type == "AudioPlayer.PlaybackFailed":
+        return make_response("Не удалось подключиться к радиопотоку. Попробуй другую волну.", {})
+
     command = data.get("request", {}).get("command", "")
     command = command.strip() if isinstance(command, str) else ""
     normalized = re.sub(r"[^\w\s]", "", command.lower()).strip()
@@ -238,11 +298,43 @@ def alice():
             "Хорошо, выключаю режим ИИ. До связи!",
             {},
             end_session=True,
+            directives={"audio_player": {"action": "Stop"}},
+        )
+
+    if normalized in MUSIC_PAUSE_WORDS:
+        return make_response(
+            "Ставлю музыку на паузу. Я на связи, можешь задавать вопросы.",
+            session_state,
+            directives={"audio_player": {"action": "Stop"}},
+        )
+
+    if any(trigger in normalized for trigger in MUSIC_PLAY_TRIGGERS):
+        stream = pick_radio_stream(normalized)
+        directives = {
+            "audio_player": {
+                "action": "Play",
+                "item": {
+                    "stream": {
+                        "url": stream["url"],
+                        "offset_ms": 0,
+                        "token": str(uuid.uuid4()),
+                    },
+                    "metadata": {
+                        "title": stream["title"],
+                        "sub_title": "Онлайн-поток",
+                    },
+                },
+            }
+        }
+        return make_response(
+            f"Включаю {stream['title']}.",
+            session_state,
+            directives=directives,
         )
 
     if data.get("session", {}).get("new") and not command:
         return make_response(
-            "Gemini на связи. Задавай любой вопрос.",
+            "Gemini на связи. Могу отвечать на вопросы, смотреть погоду и включать радио.",
             session_state,
         )
 
@@ -325,3 +417,4 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=int(os.getenv("PORT", 10000)),
     )
+    

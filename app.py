@@ -303,9 +303,6 @@ def alice():
     return make_response("Секунду, почти готово — скажи «дальше».", session_state)
 
 
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
-    cat << 'EOF' | termux-clipboard-set
 @app.route("/ask", methods=["POST"])
 def watch_ask():
     data = request.get_json(silent=True) or {}
@@ -314,22 +311,35 @@ def watch_ask():
         return jsonify({"answer": "Пустой вопрос."}), 400
     if not API_KEY:
         return jsonify({"answer": "Не задан GEMINI_API_KEY."}), 500
-    sys_prompt = "Ты краткий ИИ-помощник на умных часах. Отвечай по делу, максимум 3-5 коротких предложений. НЕ используй Markdown."
+
+    sys_prompt = (
+        "Ты краткий ИИ-помощник на умных часах. "
+        "Отвечай по делу, максимум 3-5 коротких предложений. "
+        "НЕ используй Markdown (никаких звёздочек, решёток и блоков кода)."
+    )
     payload = {
         "systemInstruction": {"parts": [{"text": sys_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": q}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 450}
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 450},
     }
     for model in FAST_MODELS:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={API_KEY}"
-            r = requests.post(url, json=payload, timeout=25)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            r = requests.post(
+                url,
+                headers={"x-goog-api-key": API_KEY, "Content-Type": "application/json"},
+                json=payload,
+                timeout=25,
+            )
             if r.status_code == 200:
-                return jsonify({"answer": r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()})
+                parts = r.json()["candidates"][0]["content"]["parts"]
+                ans = " ".join(p.get("text", "") for p in parts if "text" in p).strip()
+                return jsonify({"answer": clean_for_tts(ans)})
         except Exception:
             continue
     return jsonify({"answer": "Ошибка нейросети. Повтори запрос."}), 502
 
-EOF
 
-            
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    

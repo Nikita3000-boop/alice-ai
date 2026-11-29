@@ -305,4 +305,31 @@ def alice():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    cat << 'EOF' | termux-clipboard-set
+@app.route("/ask", methods=["POST"])
+def watch_ask():
+    data = request.get_json(silent=True) or {}
+    q = (data.get("question") or "").strip()
+    if not q:
+        return jsonify({"answer": "Пустой вопрос."}), 400
+    if not API_KEY:
+        return jsonify({"answer": "Не задан GEMINI_API_KEY."}), 500
+    sys_prompt = "Ты краткий ИИ-помощник на умных часах. Отвечай по делу, максимум 3-5 коротких предложений. НЕ используй Markdown."
+    payload = {
+        "systemInstruction": {"parts": [{"text": sys_prompt}]},
+        "contents": [{"role": "user", "parts": [{"text": q}]}],
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 450}
+    }
+    for model in FAST_MODELS:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={API_KEY}"
+            r = requests.post(url, json=payload, timeout=25)
+            if r.status_code == 200:
+                return jsonify({"answer": r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()})
+        except Exception:
+            continue
+    return jsonify({"answer": "Ошибка нейросети. Повтори запрос."}), 502
+
+EOF
+
             

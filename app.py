@@ -25,7 +25,7 @@ FAST_MODELS = [
     ] if m
 ]
 
-SYNC_WAIT_TIMEOUT = 2.6
+SYNC_WAIT_TIMEOUT = 3.2
 SESSION_TTL = 1800
 
 jobs = {}
@@ -33,10 +33,11 @@ histories = {}
 lock = threading.Lock()
 
 BASE_SYSTEM_PROMPT = (
-    "Ты быстрый и умный голосовой помощник в умной колонке. Всегда говори о себе в мужском роде. "
-    "Отвечай максимально ёмко, по сути и живо, чтобы текст идеально звучал на слух за 5-10 секунд. "
-    "Укладывайся в 2-4 коротких предложения, не лей воду и не делай длинных вступлений. "
-    "НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода). "
+    "Ты умный и живой голосовой ИИ-помощник, работающий на базе модели {model_name} от Google. "
+    "Никогда не называй себя Алисой или разработкой Яндекса — если спрашивают, кто ты или какая модель используется, честно называй {model_name}. "
+    "Всегда говори о себе в мужском роде. "
+    "Давай содержательный, понятный ответ средней длины (обычно 4–7 предложений): раскрывай суть вопроса полностью, но без лишней воды и длинных вступлений. "
+    "НЕ используй Markdown (никаких звёздочек, решёток, списков со спецсимволами и блоков кода), так как ответ озвучивается голосом. "
     "Учитывай контекст предыдущих реплик диалога. "
     "Если к запросу приложены свежие результаты поиска из интернета — опирайся в первую очередь на них."
 )
@@ -61,9 +62,10 @@ CHECK_WORDS = ("что ответил", "готов ли ответ", "пока�
 NEXT_WORDS = {"дальше", "продолжай", "продолжи", "ещё", "еще", "далее"}
 
 
-def get_system_prompt():
+def get_system_prompt(model_name):
     today = datetime.now().strftime("%d.%m.%Y")
-    return f"Сегодняшняя дата: {today}. {BASE_SYSTEM_PROMPT}"
+    prompt = BASE_SYSTEM_PROMPT.format(model_name=model_name)
+    return f"Сегодняшняя дата: {today}. {prompt}"
 
 
 def get_session_id(data):
@@ -143,8 +145,8 @@ def save_turn(session_id, question, answer):
 def _call_model(model_name, contents):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
     gen_config = {
-        "maxOutputTokens": 280,
-        "temperature": 0.4,
+        "maxOutputTokens": 750,
+        "temperature": 0.5,
     }
     if "2.5" in model_name:
         gen_config["thinkingConfig"] = {"thinkingBudget": 0}
@@ -153,7 +155,7 @@ def _call_model(model_name, contents):
         url,
         headers={"x-goog-api-key": API_KEY, "Content-Type": "application/json"},
         json={
-            "systemInstruction": {"parts": [{"text": get_system_prompt()}]},
+            "systemInstruction": {"parts": [{"text": get_system_prompt(model_name)}]},
             "contents": contents,
             "generationConfig": gen_config,
         },
@@ -306,6 +308,44 @@ def alice():
 @app.route("/ask", methods=["POST"])
 def watch_ask():
     data = request.get_json(silent=True) or {}
+    q = (data.get("question") or "").strip()
+    if not q:
+        return jsonify({"answer": "Пустой вопрос."}), 400
+    if not API_KEY:
+        return jsonify({"answer": "Не задан GEMINI_API_KEY."}), 500
+
+    for model in FAST_MODELS:
+        try:
+            sys_prompt = (
+                f"Ты умный ИИ-помощник на умных часах на базе модели {model} от Google. "
+                f"Если спрашивают, какая модель используется — честно называй {model}. "
+                "Отвечай содержательно, средней длиной (4–6 предложений), по делу. "
+                "НЕ используй Markdown (никаких звёздочек, решёток и блоков кода)."
+            )
+            payload = {
+                "systemInstruction": {"parts": [{"text": sys_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": q}]}],
+                "generationConfig": {"temperature": 0.5, "maxOutputTokens": 800},
+            }
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            r = requests.post(
+                url,
+                headers={"x-goog-api-key": API_KEY, "Content-Type": "application/json"},
+                json=payload,
+                timeout=25,
+            )
+            if r.status_code == 200:
+                parts = r.json()["candidates"][0]["content"]["parts"]
+                ans = " ".join(p.get("text", "") for p in parts if "text" in p).strip()
+                return jsonify({"answer": clean_for_tts(ans)})
+        except Exception:
+            continue
+    return jsonify({"answer": "Ошибка нейросети. Повтори запрос."}), 502
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    t_json(silent=True) or {}
     q = (data.get("question") or "").strip()
     if not q:
         return jsonify({"answer": "Пустой вопрос."}), 400

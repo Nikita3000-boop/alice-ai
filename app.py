@@ -25,7 +25,7 @@ FAST_MODELS = [
     ] if m
 ]
 
-SYNC_WAIT_TIMEOUT = 3.2
+SYNC_WAIT_TIMEOUT = 2.4
 SESSION_TTL = 1800
 
 jobs = {}
@@ -238,6 +238,9 @@ def alice():
     session_id = get_session_id(data)
     session_state = data.get("state", {}).get("session", {})
 
+    if normalized == "проверка связи":
+        return make_response(f"Сервер на связи. Модели: {', '.join(FAST_MODELS)}", session_state)
+
     if normalized in STOP_EXACT:
         with lock:
             jobs.pop(session_id, None)
@@ -327,43 +330,6 @@ def watch_ask():
                 "contents": [{"role": "user", "parts": [{"text": q}]}],
                 "generationConfig": {"temperature": 0.5, "maxOutputTokens": 800},
             }
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            r = requests.post(
-                url,
-                headers={"x-goog-api-key": API_KEY, "Content-Type": "application/json"},
-                json=payload,
-                timeout=25,
-            )
-            if r.status_code == 200:
-                parts = r.json()["candidates"][0]["content"]["parts"]
-                ans = " ".join(p.get("text", "") for p in parts if "text" in p).strip()
-                return jsonify({"answer": clean_for_tts(ans)})
-        except Exception:
-            continue
-    return jsonify({"answer": "Ошибка нейросети. Повтори запрос."}), 502
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
-    t_json(silent=True) or {}
-    q = (data.get("question") or "").strip()
-    if not q:
-        return jsonify({"answer": "Пустой вопрос."}), 400
-    if not API_KEY:
-        return jsonify({"answer": "Не задан GEMINI_API_KEY."}), 500
-
-    sys_prompt = (
-        "Ты краткий ИИ-помощник на умных часах. "
-        "Отвечай по делу, максимум 3-5 коротких предложений. "
-        "НЕ используй Markdown (никаких звёздочек, решёток и блоков кода)."
-    )
-    payload = {
-        "systemInstruction": {"parts": [{"text": sys_prompt}]},
-        "contents": [{"role": "user", "parts": [{"text": q}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 450},
-    }
-    for model in FAST_MODELS:
-        try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             r = requests.post(
                 url,
